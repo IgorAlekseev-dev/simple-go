@@ -58,6 +58,8 @@ type Node interface {
 	Add(node Node)
 	AddRange(nodeList []Node)
 	Remove(node Node)
+	GetType() ExpType
+	SetType(t ExpType)
 }
 
 type Composite struct {
@@ -104,6 +106,14 @@ func (c *Composite) Remove(node Node) {
 	}
 }
 
+func (c *Composite) GetType() ExpType {
+	return c.typeEl
+}
+
+func (c *Composite) SetType(t ExpType) {
+	c.typeEl = t
+}
+
 type Term struct {
 	node   NodeType
 	name   string
@@ -121,6 +131,14 @@ func NewTerm(nodeType NodeType, name string) *Term {
 
 func (t *Term) Display(level int, num int) {
 	NodeTreePrint(strconv.Itoa(num)+" "+t.name+" "+t.token.Literal, level)
+}
+
+func (t *Term) GetType() ExpType {
+	return t.typeEl
+}
+
+func (t *Term) SetType(tp ExpType) {
+	t.typeEl = tp
 }
 
 func (t *Term) Add(node Node)            {}

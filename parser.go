@@ -134,9 +134,357 @@ func (p *Parser) parseBlock(lev int) (Node, bool) {
 	return cv, f
 }
 
-// 3. stmt_list = stmt { ";" stmt } [ ";" ]  (ЗАГЛУШКА ДЛЯ ШАГА 3)
+// 3. stmt_list = stmt { ";" stmt } [ ";" ]
 func (p *Parser) parseStmtList(lev int) (Node, bool) {
 	cv := NewComposite(NodeStmtList, "stmt_list")
-	ErrorPrint(fmt.Sprintf("Разбор операторов ещё не реализован (встречен токен \"%s\").", p.t.Literal), p.t.Line, p.t.Col)
-	return cv, false
+	f := false
+
+	if st1, ok := p.parseStmt(lev + 1); ok {
+		f = true
+		cv.Add(st1)
+
+		for f {
+			if p.t.Type == TokenSemicolon {
+				p.nextToken() // съедаем ';'
+				// Если после ';' сразу идет '}' (завершающая точка с запятой) — выходим
+				if p.t.Type == TokenRBrace || p.t.Type == TokenEOF {
+					break
+				}
+				if st2, ok := p.parseStmt(lev + 1); ok {
+					cv.Add(st2)
+				} else {
+					f = false
+				}
+			} else if p.t.Type == TokenRBrace {
+				// Конец блока без последней точки с запятой — допускается грамматикой
+				break
+			} else {
+				ErrorPrint("Ожидается \";\" после оператора.", p.t.Line, p.t.Col)
+				f = false
+			}
+		}
+	}
+
+	if f {
+		NodeTreePrint("stmt_list", lev)
+	}
+	return cv, f
+}
+
+// 4. stmt = var_decl | const_decl | assign | inc_dec | if_stmt | for_stmt | in_out
+func (p *Parser) parseStmt(lev int) (Node, bool) {
+	var res Node
+	f := false
+
+	switch p.t.Type {
+	case TokenVar:
+		res, f = p.parseVarDecl(lev + 1)
+	case TokenConst:
+		res, f = p.parseConstDecl(lev + 1)
+	case TokenIdent:
+		// И assign, и inc_dec начинаются с имени переменной.
+		// Читаем имя и смотрим следующий токен: '=', '++' или '--'
+		idTok := p.t
+		p.nextToken()
+		if p.t.Type == TokenAssign {
+			res, f = p.parseAssign(idTok, lev+1)
+		} else if p.t.Type == TokenInc || p.t.Type == TokenDec {
+			res, f = p.parseIncDec(idTok, lev+1)
+		} else {
+			ErrorPrint(fmt.Sprintf("Ожидается \"=\", \"++\" или \"--\" после \"%s\".", idTok.Literal), p.t.Line, p.t.Col)
+		}
+	default:
+		ErrorPrint(fmt.Sprintf("Неизвестный или пока не реализованный оператор \"%s\".", p.t.Literal), p.t.Line, p.t.Col)
+	}
+
+	if f {
+		NodeTreePrint("stmt", lev)
+	}
+	return res, f
+}
+
+// 5. var_decl = "var" ( id_list type | id type "=" exp )
+func (p *Parser) parseVarDecl(lev int) (Node, bool) {
+	cv := NewComposite(NodeVarDecl, "var_decl")
+	f := false
+
+	if p.t.Type == TokenVar {
+		p.nextToken()
+		if il, idTokens, ok := p.parseIdList(lev + 1); ok {
+			if tl, tp, ok := p.parseType(lev + 1); ok {
+				cv.AddRange(il.(*Composite).children)
+				cv.Add(tl)
+
+				// Записываем тип переменным в Таблицу символов и проверяем повторное объявление
+				for _, idTok := range idTokens {
+					if p.ts.Symbols[idTok.Value].Type != "-" {
+						ErrorPrint(fmt.Sprintf("Переменная \"%s\" уже была объявлена ранее.", idTok.Literal), idTok.Line, idTok.Col)
+						return cv, false
+					}
+					p.ts.Symbols[idTok.Value].Type = string(tp)
+				}
+
+				// Проверяем необязательную инициализацию "= exp"
+				if p.t.Type == TokenAssign {
+					if len(idTokens) > 1 {
+						ErrorPrint("Нельзя присваивать одно значение сразу списку переменных при объявлении.", p.t.Line, p.t.Col)
+						return cv, false
+					}
+					p.nextToken() // съедаем '='
+					if e, ok := p.parseExp(lev + 1); ok {
+						if !isTypeCompatible(tp, e.GetType()) {
+							ErrorPrint(fmt.Sprintf("Несовместимость типов: нельзя присвоить %s переменной типа %s.", e.GetType(), tp), idTokens[0].Line, idTokens[0].Col)
+							return cv, false
+						}
+						cv.Add(e)
+						f = true
+					}
+				} else {
+					f = true
+				}
+
+				if f {
+					NodeTreePrint("var_decl", lev)
+				}
+			}
+		}
+	}
+	return cv, f
+}
+
+// 6. const_decl = "const" id type "=" exp
+func (p *Parser) parseConstDecl(lev int) (Node, bool) {
+	cv := NewComposite(NodeConstDecl, "const_decl")
+	f := false
+
+	if p.t.Type == TokenConst {
+		p.nextToken()
+		if p.t.Type == TokenIdent {
+			idTok := p.t
+			if p.ts.Symbols[idTok.Value].Type != "-" {
+				ErrorPrint(fmt.Sprintf("Идентификатор \"%s\" уже объявлен ранее.", idTok.Literal), idTok.Line, idTok.Col)
+				return cv, false
+			}
+			v := NewTerm(NodeVar, "const_id")
+			v.token = idTok
+			cv.Add(v)
+			p.nextToken()
+
+			if tl, tp, ok := p.parseType(lev + 1); ok {
+				cv.Add(tl)
+				// Меняем вид в Таблице символов на "Константа" и ставим тип
+				p.ts.Symbols[idTok.Value].Kind = KindConst
+				p.ts.Symbols[idTok.Value].Type = string(tp)
+
+				if p.t.Type == TokenAssign {
+					p.nextToken()
+					if e, ok := p.parseExp(lev + 1); ok {
+						if !isTypeCompatible(tp, e.GetType()) {
+							ErrorPrint(fmt.Sprintf("Несовместимость типов в константе \"%s\": ожидается %s, получено %s.", idTok.Literal, tp, e.GetType()), idTok.Line, idTok.Col)
+							return cv, false
+						}
+						cv.Add(e)
+						f = true
+						NodeTreePrint("const_decl", lev)
+					}
+				} else {
+					ErrorPrint("Ожидается \"=\" при объявлении константы.", p.t.Line, p.t.Col)
+				}
+			}
+		} else {
+			ErrorPrint("Ожидается имя константы.", p.t.Line, p.t.Col)
+		}
+	}
+	return cv, f
+}
+
+// 7. type = "int" | "float" | "string" | "bool"
+func (p *Parser) parseType(lev int) (Node, ExpType, bool) {
+	cv := NewTerm(NodeTypeKind, "type")
+	tp := ExpTypeNone
+	f := false
+
+	switch p.t.Type {
+	case TokenInt:
+		tp = ExpTypeInt
+	case TokenFloat:
+		tp = ExpTypeFloat
+	case TokenString:
+		tp = ExpTypeString
+	case TokenBool:
+		tp = ExpTypeBool
+	default:
+		ErrorPrint(fmt.Sprintf("Ожидается тип данных (int, float, string, bool), а встречено \"%s\".", p.t.Literal), p.t.Line, p.t.Col)
+		return cv, tp, false
+	}
+
+	cv.token = p.t
+	cv.typeEl = tp
+	f = true
+	NodeTreePrint("type "+string(tp), lev)
+	p.nextToken()
+
+	return cv, tp, f
+}
+
+// 8. id_list = id { "," id }
+func (p *Parser) parseIdList(lev int) (Node, []Token, bool) {
+	cv := NewComposite(NodeIdList, "id_list")
+	var tokens []Token
+	f := false
+	names := ""
+
+	if p.t.Type == TokenIdent {
+		f = true
+		v1 := NewTerm(NodeVar, "var")
+		v1.token = p.t
+		cv.Add(v1)
+		tokens = append(tokens, p.t)
+		names = p.t.Literal
+		p.nextToken()
+
+		for p.t.Type == TokenComma && f {
+			p.nextToken()
+			if p.t.Type == TokenIdent {
+				v2 := NewTerm(NodeVar, "var")
+				v2.token = p.t
+				cv.Add(v2)
+				tokens = append(tokens, p.t)
+				names += ", " + p.t.Literal
+				p.nextToken()
+			} else {
+				ErrorPrint("Ожидается идентификатор после \",\".", p.t.Line, p.t.Col)
+				f = false
+			}
+		}
+	} else {
+		ErrorPrint("Ожидается идентификатор переменной.", p.t.Line, p.t.Col)
+	}
+
+	if f {
+		NodeTreePrint("id_list "+names, lev)
+	}
+	return cv, tokens, f
+}
+
+// 9. assign = id "=" exp
+func (p *Parser) parseAssign(idTok Token, lev int) (Node, bool) {
+	cv := NewComposite(NodeAssign, "assign")
+	f := false
+
+	// Проверяем, объявлена ли переменная и не является ли она константой
+	sym := p.ts.Symbols[idTok.Value]
+	if sym.Type == "-" {
+		ErrorPrint(fmt.Sprintf("Переменная \"%s\" используется без объявления.", idTok.Literal), idTok.Line, idTok.Col)
+		return cv, false
+	}
+	if sym.Kind == KindConst {
+		ErrorPrint(fmt.Sprintf("Нельзя изменять значение константы \"%s\".", idTok.Literal), idTok.Line, idTok.Col)
+		return cv, false
+	}
+
+	v := NewTerm(NodeVar, "var")
+	v.token = idTok
+	v.typeEl = ExpType(sym.Type)
+	cv.Add(v)
+
+	p.nextToken() // съедаем '='
+	if e, ok := p.parseExp(lev + 1); ok {
+		if !isTypeCompatible(v.typeEl, e.GetType()) {
+			ErrorPrint(fmt.Sprintf("Несовместимость типов при присваивании: переменная \"%s\" имеет тип %s, а выражение %s.", idTok.Literal, v.typeEl, e.GetType()), idTok.Line, idTok.Col)
+			return cv, false
+		}
+		cv.Add(e)
+		f = true
+		NodeTreePrint("assign "+idTok.Literal+" =", lev)
+	}
+	return cv, f
+}
+
+// 10. inc_dec = id ( "++" | "--" )
+func (p *Parser) parseIncDec(idTok Token, lev int) (Node, bool) {
+	cv := NewComposite(NodeIncDec, "inc_dec")
+	f := false
+
+	sym := p.ts.Symbols[idTok.Value]
+	if sym.Type == "-" {
+		ErrorPrint(fmt.Sprintf("Переменная \"%s\" используется без объявления.", idTok.Literal), idTok.Line, idTok.Col)
+		return cv, false
+	}
+	if sym.Kind == KindConst {
+		ErrorPrint(fmt.Sprintf("Нельзя изменять константу \"%s\".", idTok.Literal), idTok.Line, idTok.Col)
+		return cv, false
+	}
+	if sym.Type != string(ExpTypeInt) && sym.Type != string(ExpTypeFloat) {
+		ErrorPrint(fmt.Sprintf("Операция %s применима только к числам, а \"%s\" имеет тип %s.", p.t.Literal, idTok.Literal, sym.Type), p.t.Line, p.t.Col)
+		return cv, false
+	}
+
+	v := NewTerm(NodeVar, "var")
+	v.token = idTok
+	v.typeEl = ExpType(sym.Type)
+	cv.Add(v)
+
+	op := NewTerm(NodeOp, "op")
+	op.token = p.t
+	cv.Add(op)
+
+	opLit := p.t.Literal
+	p.nextToken()
+	f = true
+	NodeTreePrint("inc_dec "+idTok.Literal+opLit, lev)
+
+	return cv, f
+}
+
+// Вспомогательная проверка совместимости типов (допускаем int -> float)
+func isTypeCompatible(target, source ExpType) bool {
+	if target == source {
+		return true
+	}
+	if target == ExpTypeFloat && source == ExpTypeInt {
+		return true
+	}
+	return false
+}
+
+// базовый parseExp (пока только простые значения;)
+func (p *Parser) parseExp(lev int) (Node, bool) {
+	return p.parsePrimary(lev + 1)
+}
+
+func (p *Parser) parsePrimary(lev int) (Node, bool) {
+	var cv *Term
+	f := true
+
+	switch p.t.Type {
+	case TokenIdent:
+		sym := p.ts.Symbols[p.t.Value]
+		if sym.Type == "-" {
+			ErrorPrint(fmt.Sprintf("Переменная \"%s\" используется без объявления.", p.t.Literal), p.t.Line, p.t.Col)
+			return NewTerm(NodeNone, "none"), false
+		}
+		cv = NewTerm(NodeVar, "var")
+		cv.typeEl = ExpType(sym.Type)
+	case TokenIntLit:
+		cv = NewTerm(NodeIntLit, "int")
+		cv.typeEl = ExpTypeInt
+	case TokenFloatLit:
+		cv = NewTerm(NodeFloatLit, "float")
+		cv.typeEl = ExpTypeFloat
+	case TokenStringLit:
+		cv = NewTerm(NodeStringLit, "string")
+		cv.typeEl = ExpTypeString
+	case TokenTrue, TokenFalse:
+		cv = NewTerm(NodeBoolLit, "bool")
+		cv.typeEl = ExpTypeBool
+	default:
+		ErrorPrint(fmt.Sprintf("Ожидалось значение или переменная, встречено \"%s\".", p.t.Literal), p.t.Line, p.t.Col)
+		return NewTerm(NodeNone, "none"), false
+	}
+
+	cv.token = p.t
+	NodeTreePrint("primary "+p.t.Literal, lev)
+	p.nextToken()
+	return cv, f
 }
