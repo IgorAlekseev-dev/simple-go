@@ -20,10 +20,10 @@ func main() {
     // Проверка условий и вычисления с разными типами
     if a > b && !isError {
         total = a * step + (b / 2.0);
-        report = report + "summ";
+        report = report + "summ = ";
     } else {
         total = (b - a) * step;
-        report = report + "division";
+        report = report + "division = ";
     };
 
     // Цикл for из трех частей со счетчиком и шагом i++
