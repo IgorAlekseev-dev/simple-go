@@ -7,7 +7,7 @@ var NoErrors = true
 func NodeTreePrint(name string, level int) {
 	s := ""
 	for i := 0; i < level; i++ {
-		s += "  "
+		s += "   "
 	}
 	fmt.Println(s + name)
 }

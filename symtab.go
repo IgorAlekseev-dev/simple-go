@@ -78,10 +78,10 @@ func (st *SymbolTable) Print() {
 	fmt.Println()
 	fmt.Println("Таблица символов (переменных и констант):")
 	fmt.Println()
-	fmt.Println("Индекс | Имя            | Вид          | Тип     | Значение")
+	fmt.Println("Индекс | Имя                  | Вид          | Тип     | Значение")
 	fmt.Println("-----------------------------------------------------------------")
 	for _, sym := range st.Symbols {
-		fmt.Printf("%-6d | %-14s | %-12s | %-7s | %-10s\n",
+		fmt.Printf("%-6d | %-20s | %-12s | %-7s | %-10s\n",
 			sym.Index, sym.Name, sym.Kind, sym.Type, sym.Value)
 	}
 	fmt.Println()
