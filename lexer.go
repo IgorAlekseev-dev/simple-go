@@ -131,15 +131,15 @@ func (l *Lexer) readNumber() (string, TokenType) {
 
 func (l *Lexer) readString() string {
 	l.getChar()
-	stringLit := ""
+	var bytes []byte
 
 	for l.CurrentSymbol != '"' && l.CurrentSymbol != 0 {
-		stringLit += string(l.CurrentSymbol)
+		bytes = append(bytes, l.CurrentSymbol)
 		l.getChar()
 	}
 
 	l.getChar()
-	return stringLit
+	return string(bytes)
 }
 
 func (l *Lexer) getToken() Token {
