@@ -448,20 +448,338 @@ func isTypeCompatible(target, source ExpType) bool {
 	return false
 }
 
-// базовый parseExp (пока только простые значения;)
+// 19. exp = log_or
 func (p *Parser) parseExp(lev int) (Node, bool) {
+	return p.parseLogOr(lev)
+}
+
+// 20. log_or = log_and { "||" log_and }
+func (p *Parser) parseLogOr(lev int) (Node, bool) {
+	cv := NewComposite(NodeLogOr, "log_or")
+	f := false
+	s := "log_and"
+
+	if left, ok := p.parseLogAnd(lev + 1); ok {
+		f = true
+		if p.t.Type != TokenOr {
+			NodeTreePrint("log_or: "+s, lev)
+			return left, true
+		}
+
+		cv.Add(left)
+		resType := left.GetType()
+		for p.t.Type == TokenOr && f {
+			op := NewTerm(NodeOp, "op")
+			op.token = p.t
+			cv.Add(op)
+			s += " || log_and"
+			opTok := p.t
+			p.nextToken()
+
+			if right, ok := p.parseLogAnd(lev + 1); ok {
+				if resType != ExpTypeBool || right.GetType() != ExpTypeBool {
+					ErrorPrint(fmt.Sprintf("Операция \"||\" применима только к типу bool (получены %s и %s).", resType, right.GetType()), opTok.Line, opTok.Col)
+					return cv, false
+				}
+				cv.Add(right)
+				resType = ExpTypeBool
+			} else {
+				f = false
+			}
+		}
+		cv.SetType(resType)
+	}
+	if f {
+		NodeTreePrint("log_or: "+s, lev)
+	}
+	return cv, f
+}
+
+// 21. log_and = equality { "&&" equality }
+func (p *Parser) parseLogAnd(lev int) (Node, bool) {
+	cv := NewComposite(NodeLogAnd, "log_and")
+	f := false
+	s := "equality"
+
+	if left, ok := p.parseEquality(lev + 1); ok {
+		f = true
+		if p.t.Type != TokenAnd {
+			NodeTreePrint("log_and: "+s, lev)
+			return left, true
+		}
+
+		cv.Add(left)
+		resType := left.GetType()
+		for p.t.Type == TokenAnd && f {
+			op := NewTerm(NodeOp, "op")
+			op.token = p.t
+			cv.Add(op)
+			s += " && equality"
+			opTok := p.t
+			p.nextToken()
+
+			if right, ok := p.parseEquality(lev + 1); ok {
+				if resType != ExpTypeBool || right.GetType() != ExpTypeBool {
+					ErrorPrint(fmt.Sprintf("Операция \"&&\" применима только к типу bool (получены %s и %s).", resType, right.GetType()), opTok.Line, opTok.Col)
+					return cv, false
+				}
+				cv.Add(right)
+				resType = ExpTypeBool
+			} else {
+				f = false
+			}
+		}
+		cv.SetType(resType)
+	}
+	if f {
+		NodeTreePrint("log_and: "+s, lev)
+	}
+	return cv, f
+}
+
+// 22. equality = relational [ ( "==" | "!=" ) relational ]
+func (p *Parser) parseEquality(lev int) (Node, bool) {
+	cv := NewComposite(NodeEquality, "equality")
+	f := false
+	s := "relational"
+
+	if left, ok := p.parseRelational(lev + 1); ok {
+		f = true
+		if p.t.Type != TokenEqual && p.t.Type != TokenNotEqual {
+			NodeTreePrint("equality: "+s, lev)
+			return left, true
+		}
+
+		cv.Add(left)
+		op := NewTerm(NodeOp, "op")
+		op.token = p.t
+		cv.Add(op)
+		s += " " + p.t.Literal + " relational"
+		opTok := p.t
+		p.nextToken()
+
+		if right, ok := p.parseRelational(lev + 1); ok {
+			t1, t2 := left.GetType(), right.GetType()
+			// Сравнивать можно одинаковые типы, либо int и float
+			bothNum := (t1 == ExpTypeInt || t1 == ExpTypeFloat) && (t2 == ExpTypeInt || t2 == ExpTypeFloat)
+			if t1 != t2 && !bothNum {
+				ErrorPrint(fmt.Sprintf("Нельзя сравнить %s и %s операцией \"%s\".", t1, t2, opTok.Literal), opTok.Line, opTok.Col)
+				return cv, false
+			}
+			cv.Add(right)
+			cv.SetType(ExpTypeBool)
+		} else {
+			f = false
+		}
+	}
+	if f {
+		NodeTreePrint("equality: "+s, lev)
+	}
+	return cv, f
+}
+
+// 23. relational = add_exp [ ( "<" | "<=" | ">" | ">=" ) add_exp ]
+func (p *Parser) parseRelational(lev int) (Node, bool) {
+	cv := NewComposite(NodeRelational, "relational")
+	f := false
+	s := "add_exp"
+
+	if left, ok := p.parseAddExp(lev + 1); ok {
+		f = true
+		isRel := p.t.Type == TokenLess || p.t.Type == TokenLessEq || p.t.Type == TokenGreat || p.t.Type == TokenGreatEq
+		if !isRel {
+			NodeTreePrint("relational: "+s, lev)
+			return left, true
+		}
+
+		cv.Add(left)
+		op := NewTerm(NodeOp, "op")
+		op.token = p.t
+		cv.Add(op)
+		s += " " + p.t.Literal + " add_exp"
+		opTok := p.t
+		p.nextToken()
+
+		if right, ok := p.parseAddExp(lev + 1); ok {
+			t1, t2 := left.GetType(), right.GetType()
+			bothNum := (t1 == ExpTypeInt || t1 == ExpTypeFloat) && (t2 == ExpTypeInt || t2 == ExpTypeFloat)
+			if !bothNum {
+				ErrorPrint(fmt.Sprintf("Операция \"%s\" применима только к числам (получены %s и %s).", opTok.Literal, t1, t2), opTok.Line, opTok.Col)
+				return cv, false
+			}
+			cv.Add(right)
+			cv.SetType(ExpTypeBool)
+		} else {
+			f = false
+		}
+	}
+	if f {
+		NodeTreePrint("relational: "+s, lev)
+	}
+	return cv, f
+}
+
+// 24. add_exp = mult_exp { ( "+" | "-" ) mult_exp }
+func (p *Parser) parseAddExp(lev int) (Node, bool) {
+	cv := NewComposite(NodeAddExp, "add_exp")
+	f := false
+	s := "mult_exp"
+
+	if left, ok := p.parseMultExp(lev + 1); ok {
+		f = true
+		if p.t.Type != TokenPlus && p.t.Type != TokenMinus {
+			NodeTreePrint("add_exp: "+s, lev)
+			return left, true
+		}
+
+		cv.Add(left)
+		resType := left.GetType()
+		for (p.t.Type == TokenPlus || p.t.Type == TokenMinus) && f {
+			op := NewTerm(NodeOp, "op")
+			op.token = p.t
+			cv.Add(op)
+			s += " " + p.t.Literal + " mult_exp"
+			opTok := p.t
+			p.nextToken()
+
+			if right, ok := p.parseMultExp(lev + 1); ok {
+				t2 := right.GetType()
+				if opTok.Type == TokenPlus && resType == ExpTypeString && t2 == ExpTypeString {
+					resType = ExpTypeString // конкатенация строк
+				} else if (resType == ExpTypeInt || resType == ExpTypeFloat) && (t2 == ExpTypeInt || t2 == ExpTypeFloat) {
+					if resType == ExpTypeFloat || t2 == ExpTypeFloat {
+						resType = ExpTypeFloat
+					} else {
+						resType = ExpTypeInt
+					}
+				} else {
+					ErrorPrint(fmt.Sprintf("Несовместимые типы %s и %s для операции \"%s\".", resType, t2, opTok.Literal), opTok.Line, opTok.Col)
+					return cv, false
+				}
+				cv.Add(right)
+			} else {
+				f = false
+			}
+		}
+		cv.SetType(resType)
+	}
+	if f {
+		NodeTreePrint("add_exp: "+s, lev)
+	}
+	return cv, f
+}
+
+// 25. mult_exp = unary_exp { ( "*" | "/" | "%" ) unary_exp }
+func (p *Parser) parseMultExp(lev int) (Node, bool) {
+	cv := NewComposite(NodeMultExp, "mult_exp")
+	f := false
+	s := "unary_exp"
+
+	if left, ok := p.parseUnaryExp(lev + 1); ok {
+		f = true
+		if p.t.Type != TokenStar && p.t.Type != TokenSlash && p.t.Type != TokenPercent {
+			NodeTreePrint("mult_exp: "+s, lev)
+			return left, true
+		}
+
+		cv.Add(left)
+		resType := left.GetType()
+		for (p.t.Type == TokenStar || p.t.Type == TokenSlash || p.t.Type == TokenPercent) && f {
+			op := NewTerm(NodeOp, "op")
+			op.token = p.t
+			cv.Add(op)
+			s += " " + p.t.Literal + " unary_exp"
+			opTok := p.t
+			p.nextToken()
+
+			if right, ok := p.parseUnaryExp(lev + 1); ok {
+				t2 := right.GetType()
+				if opTok.Type == TokenPercent {
+					if resType != ExpTypeInt || t2 != ExpTypeInt {
+						ErrorPrint(fmt.Sprintf("Операция \"%%\" применима только к типу int (получены %s и %s).", resType, t2), opTok.Line, opTok.Col)
+						return cv, false
+					}
+					resType = ExpTypeInt
+				} else if (resType == ExpTypeInt || resType == ExpTypeFloat) && (t2 == ExpTypeInt || t2 == ExpTypeFloat) {
+					if resType == ExpTypeFloat || t2 == ExpTypeFloat {
+						resType = ExpTypeFloat
+					} else {
+						resType = ExpTypeInt
+					}
+				} else {
+					ErrorPrint(fmt.Sprintf("Несовместимые типы %s и %s для операции \"%s\".", resType, t2, opTok.Literal), opTok.Line, opTok.Col)
+					return cv, false
+				}
+				cv.Add(right)
+			} else {
+				f = false
+			}
+		}
+		cv.SetType(resType)
+	}
+	if f {
+		NodeTreePrint("mult_exp: "+s, lev)
+	}
+	return cv, f
+}
+
+// 26. unary_exp = ( "!" | "-" ) unary_exp | primary
+func (p *Parser) parseUnaryExp(lev int) (Node, bool) {
+	if p.t.Type == TokenNot || p.t.Type == TokenMinus {
+		cv := NewComposite(NodeUnaryExp, "unary_exp")
+		op := NewTerm(NodeOp, "op")
+		op.token = p.t
+		cv.Add(op)
+		opTok := p.t
+		p.nextToken()
+
+		if operand, ok := p.parseUnaryExp(lev + 1); ok {
+			opType := operand.GetType()
+			if opTok.Type == TokenNot {
+				if opType != ExpTypeBool {
+					ErrorPrint(fmt.Sprintf("Операция \"!\" применима только к типу bool (получен %s).", opType), opTok.Line, opTok.Col)
+					return cv, false
+				}
+				cv.SetType(ExpTypeBool)
+			} else { // унарный минус
+				if opType != ExpTypeInt && opType != ExpTypeFloat {
+					ErrorPrint(fmt.Sprintf("Унарный минус применим только к числам (получен %s).", opType), opTok.Line, opTok.Col)
+					return cv, false
+				}
+				cv.SetType(opType)
+			}
+			cv.Add(operand)
+			NodeTreePrint("unary_exp "+opTok.Literal, lev)
+			return cv, true
+		}
+		return cv, false
+	}
+
 	return p.parsePrimary(lev + 1)
 }
 
+// 27. primary = id | int_lit | float_lit | string_lit | "true" | "false" | "(" exp ")"
 func (p *Parser) parsePrimary(lev int) (Node, bool) {
-	var cv *Term
-	f := true
+	if p.t.Type == TokenLParen {
+		p.nextToken() // съели '('
+		if e, ok := p.parseExp(lev + 1); ok {
+			if p.t.Type == TokenRParen {
+				p.nextToken() // съели ')'
+				NodeTreePrint("primary (exp)", lev)
+				return e, true
+			}
+			ErrorPrint("Ожидается закрывающая скобка \")\".", p.t.Line, p.t.Col)
+			return e, false
+		}
+		return NewTerm(NodeNone, "none"), false
+	}
 
+	var cv *Term
 	switch p.t.Type {
 	case TokenIdent:
 		sym := p.ts.Symbols[p.t.Value]
 		if sym.Type == "-" {
-			ErrorPrint(fmt.Sprintf("Переменная \"%s\" используется без объявления.", p.t.Literal), p.t.Line, p.t.Col)
+			ErrorPrint(fmt.Sprintf("Переменная \"%s\" используется, не имея объявления.", p.t.Literal), p.t.Line, p.t.Col)
 			return NewTerm(NodeNone, "none"), false
 		}
 		cv = NewTerm(NodeVar, "var")
@@ -479,12 +797,12 @@ func (p *Parser) parsePrimary(lev int) (Node, bool) {
 		cv = NewTerm(NodeBoolLit, "bool")
 		cv.typeEl = ExpTypeBool
 	default:
-		ErrorPrint(fmt.Sprintf("Ожидалось значение или переменная, встречено \"%s\".", p.t.Literal), p.t.Line, p.t.Col)
+		ErrorPrint(fmt.Sprintf("Ожидалось значение, переменная или \"(\", встречено \"%s\".", p.t.Literal), p.t.Line, p.t.Col)
 		return NewTerm(NodeNone, "none"), false
 	}
 
 	cv.token = p.t
 	NodeTreePrint("primary "+p.t.Literal, lev)
 	p.nextToken()
-	return cv, f
+	return cv, true
 }
