@@ -3,9 +3,10 @@ package main
 import "fmt"
 
 type Parser struct {
-	l  *Lexer
-	t  Token
-	ts *SymbolTable
+	l    *Lexer
+	t    Token
+	peek Token // следующий токен
+	ts   *SymbolTable
 }
 
 func NewParser(source string, ts *SymbolTable) *Parser {
@@ -13,13 +14,16 @@ func NewParser(source string, ts *SymbolTable) *Parser {
 		l:  NewLexer(source, ts),
 		ts: ts,
 	}
+
+	p.nextToken()
 	p.nextToken()
 	return p
 }
 
 // nextToken запрашивает следующую лексему у лексера
 func (p *Parser) nextToken() {
-	p.t = p.l.getToken()
+	p.t = p.peek
+	p.peek = p.l.getToken()
 }
 
 // Parse запускает синтаксический анализ и возвращает (Дерево операций, успешность)
@@ -193,6 +197,16 @@ func (p *Parser) parseStmt(lev int) (Node, bool) {
 		} else {
 			ErrorPrint(fmt.Sprintf("Ожидается \"=\", \"++\" или \"--\" после \"%s\".", idTok.Literal), p.t.Line, p.t.Col)
 		}
+	case TokenIf:
+		res, f = p.parseIfStmt(lev + 1)
+	case TokenFor:
+		res, f = p.parseForStmt(lev + 1)
+	case TokenScan:
+		res, f = p.parseScanStmt(lev + 1)
+	case TokenPrint:
+		res, f = p.parsePrintStmt(lev + 1)
+	case TokenPrintln:
+		res, f = p.parsePrintlnStmt(lev + 1)
 	default:
 		ErrorPrint(fmt.Sprintf("Неизвестный или пока не реализованный оператор \"%s\".", p.t.Literal), p.t.Line, p.t.Col)
 	}
@@ -805,4 +819,289 @@ func (p *Parser) parsePrimary(lev int) (Node, bool) {
 	NodeTreePrint("primary "+p.t.Literal, lev)
 	p.nextToken()
 	return cv, true
+}
+
+// 11. if_stmt = "if" exp block [ "else" block ]
+func (p *Parser) parseIfStmt(lev int) (Node, bool) {
+	cv := NewComposite(NodeIfStmt, "if")
+	f := false
+
+	if p.t.Type == TokenIf {
+		ifTok := p.t
+		p.nextToken() // съели 'if'
+
+		if cond, ok := p.parseExp(lev + 1); ok {
+			if cond.GetType() != ExpTypeBool {
+				ErrorPrint(fmt.Sprintf("Условие в if должно иметь тип bool (получен %s).", cond.GetType()), ifTok.Line, ifTok.Col)
+				return cv, false
+			}
+			cv.Add(cond)
+
+			if thenBlk, ok := p.parseBlock(lev + 1); ok {
+				cv.Add(thenBlk)
+				f = true
+
+				if p.t.Type == TokenElse {
+					p.nextToken() // съели 'else'
+					if elseBlk, ok := p.parseBlock(lev + 1); ok {
+						cv.Add(elseBlk)
+					} else {
+						f = false
+					}
+				}
+			}
+		}
+	}
+
+	if f {
+		NodeTreePrint("if_stmt", lev)
+	}
+	return cv, f
+}
+
+// 12-13. for_stmt = "for" ( for_header | exp ) block
+// for_header = [ assign ] ";" [ exp ] ";" [ ( assign | inc_dec ) ]
+func (p *Parser) parseForStmt(lev int) (Node, bool) {
+	cv := NewComposite(NodeForStmt, "for")
+	f := false
+
+	if p.t.Type == TokenFor {
+		forTok := p.t
+		p.nextToken() // съели 'for'
+
+		// Всегда складываем в NodeForStmt 4 ребенка: [0]=init, [1]=cond, [2]=post, [3]=block
+		// Это сделает работу интерпретатора максимально простой
+		var initNode, condNode, postNode Node
+		initNode = NewTerm(NodeNone, "empty_init")
+		initNode.(*Term).token.Literal = "-"
+		postNode = NewTerm(NodeNone, "empty_post")
+		postNode.(*Term).token.Literal = "-"
+
+		// Определяем: это трехчастный заголовок (for i = 0; ...) или просто условие (for i < 10)
+		isHeader := p.t.Type == TokenSemicolon || (p.t.Type == TokenIdent && p.peek.Type == TokenAssign)
+
+		if isHeader {
+			// Часть 1: [ assign ]
+			if p.t.Type != TokenSemicolon {
+				if p.t.Type == TokenIdent {
+					idTok := p.t
+					p.nextToken()
+					if p.t.Type == TokenAssign {
+						if in, ok := p.parseAssign(idTok, lev+1); ok {
+							initNode = in
+						} else {
+							return cv, false
+						}
+					} else {
+						ErrorPrint("Ожидается \"=\" в инициализации цикла for.", p.t.Line, p.t.Col)
+						return cv, false
+					}
+				} else {
+					ErrorPrint("Некорректная инициализация цикла for.", p.t.Line, p.t.Col)
+					return cv, false
+				}
+			}
+
+			if p.t.Type != TokenSemicolon {
+				ErrorPrint("Ожидается \";\" после инициализации цикла for.", p.t.Line, p.t.Col)
+				return cv, false
+			}
+			p.nextToken() // съели первую ';'
+
+			// Часть 2: [ exp ]
+			if p.t.Type != TokenSemicolon {
+				if cn, ok := p.parseExp(lev + 1); ok {
+					if cn.GetType() != ExpTypeBool {
+						ErrorPrint(fmt.Sprintf("Условие цикла for должно иметь тип bool (получен %s).", cn.GetType()), forTok.Line, forTok.Col)
+						return cv, false
+					}
+					condNode = cn
+				} else {
+					return cv, false
+				}
+			} else {
+				// Если условие пустое (вечный цикл) — ставим константу true
+				tTrue := NewTerm(NodeBoolLit, "bool")
+				tTrue.typeEl = ExpTypeBool
+				tTrue.token = Token{Type: TokenTrue, Literal: "true"}
+				condNode = tTrue
+			}
+
+			if p.t.Type != TokenSemicolon {
+				ErrorPrint("Ожидается \";\" после условия цикла for.", p.t.Line, p.t.Col)
+				return cv, false
+			}
+			p.nextToken() // съели вторую ';'
+
+			// Часть 3: [ assign | inc_dec ]
+			if p.t.Type != TokenLBrace {
+				if p.t.Type == TokenIdent {
+					idTok := p.t
+					p.nextToken()
+					if p.t.Type == TokenAssign {
+						if pn, ok := p.parseAssign(idTok, lev+1); ok {
+							postNode = pn
+						} else {
+							return cv, false
+						}
+					} else if p.t.Type == TokenInc || p.t.Type == TokenDec {
+						if pn, ok := p.parseIncDec(idTok, lev+1); ok {
+							postNode = pn
+						} else {
+							return cv, false
+						}
+					} else {
+						ErrorPrint("Ожидается \"=\", \"++\" или \"--\" в шаге цикла for.", p.t.Line, p.t.Col)
+						return cv, false
+					}
+				} else {
+					ErrorPrint("Ожидается идентификатор в шаге цикла for.", p.t.Line, p.t.Col)
+					return cv, false
+				}
+			}
+		} else {
+			// Упрощенная форма: for exp block
+			if cn, ok := p.parseExp(lev + 1); ok {
+				if cn.GetType() != ExpTypeBool {
+					ErrorPrint(fmt.Sprintf("Условие цикла for должно иметь тип bool (получен %s).", cn.GetType()), forTok.Line, forTok.Col)
+					return cv, false
+				}
+				condNode = cn
+			} else {
+				return cv, false
+			}
+		}
+
+		// Тело цикла: block
+		if blk, ok := p.parseBlock(lev + 1); ok {
+			cv.Add(initNode)
+			cv.Add(condNode)
+			cv.Add(postNode)
+			cv.Add(blk)
+			f = true
+			NodeTreePrint("for_stmt", lev)
+		}
+	}
+
+	return cv, f
+}
+
+// 15. scan_stmt = "scan" "(" id_list ")"
+func (p *Parser) parseScanStmt(lev int) (Node, bool) {
+	cv := NewComposite(NodeScanStmt, "scan")
+	f := false
+
+	if p.t.Type == TokenScan {
+		p.nextToken()
+		if p.t.Type == TokenLParen {
+			p.nextToken()
+			if il, idTokens, ok := p.parseIdList(lev + 1); ok {
+				// Проверяем, что все переменные для ввода объявлены и не являются константами
+				for _, idTok := range idTokens {
+					sym := p.ts.Symbols[idTok.Value]
+					if sym.Type == "-" {
+						ErrorPrint(fmt.Sprintf("Переменная \"%s\" в scan используется без объявления.", idTok.Literal), idTok.Line, idTok.Col)
+						return cv, false
+					}
+					if sym.Kind == KindConst {
+						ErrorPrint(fmt.Sprintf("Нельзя считывать данные в константу \"%s\".", idTok.Literal), idTok.Line, idTok.Col)
+						return cv, false
+					}
+				}
+				cv.AddRange(il.(*Composite).children)
+
+				if p.t.Type == TokenRParen {
+					p.nextToken()
+					f = true
+					NodeTreePrint("scan", lev)
+				} else {
+					ErrorPrint("Ожидается \")\" в операторе scan.", p.t.Line, p.t.Col)
+				}
+			}
+		} else {
+			ErrorPrint("Ожидается \"(\" после scan.", p.t.Line, p.t.Col)
+		}
+	}
+	return cv, f
+}
+
+// 16. print_stmt = "print" "(" exp_list ")"
+func (p *Parser) parsePrintStmt(lev int) (Node, bool) {
+	cv := NewComposite(NodePrintStmt, "print")
+	f := false
+
+	if p.t.Type == TokenPrint {
+		p.nextToken()
+		if p.t.Type == TokenLParen {
+			p.nextToken()
+			if el, ok := p.parseExpList(lev + 1); ok {
+				cv.AddRange(el.(*Composite).children)
+				if p.t.Type == TokenRParen {
+					p.nextToken()
+					f = true
+					NodeTreePrint("print", lev)
+				} else {
+					ErrorPrint("Ожидается \")\" в операторе print.", p.t.Line, p.t.Col)
+				}
+			}
+		} else {
+			ErrorPrint("Ожидается \"(\" после print.", p.t.Line, p.t.Col)
+		}
+	}
+	return cv, f
+}
+
+// 17. println_stmt = "println" "(" [ exp_list ] ")"
+func (p *Parser) parsePrintlnStmt(lev int) (Node, bool) {
+	cv := NewComposite(NodePrintlnStmt, "println")
+	f := false
+
+	if p.t.Type == TokenPrintln {
+		p.nextToken()
+		if p.t.Type == TokenLParen {
+			p.nextToken()
+			if p.t.Type != TokenRParen {
+				if el, ok := p.parseExpList(lev + 1); ok {
+					cv.AddRange(el.(*Composite).children)
+				} else {
+					return cv, false
+				}
+			}
+			if p.t.Type == TokenRParen {
+				p.nextToken()
+				f = true
+				NodeTreePrint("println", lev)
+			} else {
+				ErrorPrint("Ожидается \")\" в операторе println.", p.t.Line, p.t.Col)
+			}
+		} else {
+			ErrorPrint("Ожидается \"(\" после println.", p.t.Line, p.t.Col)
+		}
+	}
+	return cv, f
+}
+
+// 18. exp_list = exp { "," exp }
+func (p *Parser) parseExpList(lev int) (Node, bool) {
+	cv := NewComposite(NodeExpList, "exp_list")
+	f := false
+
+	if e1, ok := p.parseExp(lev + 1); ok {
+		f = true
+		cv.Add(e1)
+
+		for p.t.Type == TokenComma && f {
+			p.nextToken()
+			if e2, ok := p.parseExp(lev + 1); ok {
+				cv.Add(e2)
+			} else {
+				f = false
+			}
+		}
+	}
+
+	if f {
+		NodeTreePrint("exp_list", lev)
+	}
+	return cv, f
 }
